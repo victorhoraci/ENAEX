@@ -3977,9 +3977,13 @@ def pagina_demanda():
                      "MesPronosticado": st.column_config.DateColumn("Mes pronosticado",
                                                                     format="MMM YYYY"),
                  })
-    st.download_button("⬇️  Descargar tabla (CSV)",
-                       data=vista.to_csv(index=False).encode("utf-8-sig"),
-                       file_name="mrp_demanda.csv", mime="text/csv")
+        import io
+    buffer = io.BytesIO()
+    with pd.ExcelWriter(buffer, engine="openpyxl") as xw:
+        vista.to_excel(xw, index=False, sheet_name="Revisión criticidad")
+    st.download_button("⬇️  Descargar tabla (Excel)", data=buffer.getvalue(),
+                       file_name=f"revision_criticidad_{anio}.xlsx",
+                       mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
 
 
 # --------------------------------------------------------------------------
