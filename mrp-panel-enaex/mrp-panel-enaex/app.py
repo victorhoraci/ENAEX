@@ -6267,19 +6267,23 @@ repositorio.
     """)
 
 # ==========================================================================
-#  PÁGINA · REVISIÓN DE CRITICIDAD (sugerencia Alta / Baja)
+#  PÁGINA · REVISIÓN DE CRITICIDAD (sugerencia A / C)
 # ==========================================================================
-# Sugiere una criticidad nueva (solo Alta o Baja, sin término medio) a partir
-# de 3 criterios ponderados. Pesos, umbrales de usos y corte se ajustan en la
-# misma página:
-#   1) Criticidad actual (MRP): vota Alta solo si hoy es "Alta".
-#   2) Criticidad Prillex: vota Alta si es "Diamante" o "A".
-#   3) Demanda del año: vota Alta si los usos (N° de consumos 201 + 261 del
+# Sugiere una criticidad nueva (solo A o C, sin término medio) a partir de
+# 4 criterios ponderados. Pesos, umbrales y corte se ajustan en la página:
+#   1) Criticidad actual (MRP): vota A solo si hoy es A (Alta).
+#   2) Criticidad Prillex: vota A si es "Diamante" o "A".
+#   3) Demanda del año: vota A si los usos (N° de consumos 201 + 261 del
 #      MB51) llegan al umbral de su tipo de grupo de compra.
+#   4) TAT (días promedio de abastecimiento): A si > límite alto (150),
+#      B entre ambos límites (aporta una fracción del peso, 50% por defecto),
+#      C si < límite bajo (60). Si el material no tiene TAT, ese criterio no
+#      se evalúa y su peso se reparte entre los otros tres.
 GRUPOS_PLANTA = ("EAO", "EAA", "EAK", "EAQ")     # plantas y maquinaria
 GRUPOS_BASICOS = ("EAX", "EAD", "EAT", "EAL")    # cosas más básicas
 PRILLEX_ALTA = ("Diamante", "A")
 CLASES_USO = ("201", "261")
+LETRA_CRIT = {"Alta": "A", "Media": "B", "Baja": "C", "Sin criticidad": "Sin criticidad"}
 
 
 @st.cache_data(show_spinner="Contando los consumos del MB51…")
@@ -6303,9 +6307,9 @@ def _tipo_grupo(grupo) -> str:
 
 def pagina_revision_criticidad():
     st.title("⚖️ Revisión de criticidad")
-    st.caption("Sugiere la nueva criticidad de cada material (**Alta** o **Baja**) "
-               "ponderando la criticidad actual, la Criticidad Prillex y la demanda "
-               "del año. Ajusta los parámetros y la tabla se recalcula al instante.")
+    st.caption("Sugiere la nueva criticidad de cada material (**A** o **C**) ponderando "
+               "la criticidad actual, la Criticidad Prillex, la demanda del año y el TAT. "
+               "Ajusta los parámetros y la tabla se recalcula al instante.")
 
     semana, _ = selector_semana("sem_rev")
     try:
@@ -6321,13 +6325,14 @@ def pagina_revision_criticidad():
 
     # ---------------- Parámetros ----------------
     with st.expander("⚙️ Parámetros (pesos, umbrales y corte)", expanded=True):
-        c1, c2, c3 = st.columns(3)
+        c1, c2, c3, c4 = st.columns(4)
         with c1:
             st.markdown("**Pesos de cada criterio (%)**")
-            p_act = st.number_input("Criticidad actual", 0, 100, 50, 5, key="rev_p_act")
-            p_prx = st.number_input("Criticidad Prillex", 0, 100, 25, 5, key="rev_p_prx")
-            p_dem = st.number_input("Demanda del año", 0, 100, 25, 5, key="rev_p_dem")
-            suma = p_act + p_prx + p_dem
+            p_act = st.number_input("Criticidad actual", 0, 100, 40, 5, key="rev_p_act")
+            p_prx = st.number_input("Criticidad Prillex", 0, 100, 20, 5, key="rev_p_prx")
+            p_dem = st.number_input("Demanda del año", 0, 100, 20, 5, key="rev_p_dem")
+            p_tat = st.number_input("TAT", 0, 100, 20, 5, key="rev_p_tat")
+            suma = p_act + p_prx + p_dem + p_tat
             if suma == 0:
                 st.error("Al menos un peso tiene que ser mayor que 0.")
                 return
@@ -6335,7 +6340,7 @@ def pagina_revision_criticidad():
                 st.warning(f"Los pesos suman {suma}%. Se reescalan para que sumen 100%.")
         anios = sorted(usos["Año"].dropna().astype(int).unique())
         with c2:
-            st.markdown("**Demanda: usos mínimos para 'Alta'**")
+            st.markdown("**Demanda: usos mínimos para A**")
             anio = st.selectbox("Año de demanda", anios[::-1], index=0, key="rev_anio",
                                 help="Cuenta los consumos (201 y 261 del MB51) de ese año.")
             u_planta = st.number_input(
@@ -6345,16 +6350,27 @@ def pagina_revision_criticidad():
                 f"Básicos ({', '.join(GRUPOS_BASICOS)})", 0, 10000, 7, 1,
                 key="rev_u_basico")
         with c3:
+            st.markdown("**TAT (días de abastecimiento)**")
+            t_alto = st.number_input("A si demora más de (días)", 1, 2000, 150, 10,
+                                     key="rev_t_alto", help="150 días ≈ 5 meses")
+            t_bajo = st.number_input("C si demora menos de (días)", 1, 2000, 60, 10,
+                                     key="rev_t_bajo", help="60 días ≈ 2 meses")
+            f_b = st.slider("Cuánto aporta un TAT B (% del peso del TAT)", 0, 100, 50, 5,
+                            key="rev_t_b")
+            if t_bajo > t_alto:
+                st.error("El límite de C no puede ser mayor que el de A.")
+                return
+        with c4:
             st.markdown("**Corte**")
-            corte = st.slider("Puntaje mínimo para sugerir Alta (%)", 0, 100, 50, 5,
+            corte = st.slider("Puntaje mínimo para sugerir A (%)", 0, 100, 50, 5,
                               key="rev_corte",
-                              help="Si el puntaje del material es igual o mayor que "
-                                   "este valor, se sugiere Alta; si no, Baja.")
-            st.caption(f"Criticidad actual = Alta · Prillex = {' o '.join(PRILLEX_ALTA)} · "
-                       f"Demanda = usos {anio} ≥ umbral de su tipo.")
+                              help="Si el puntaje es igual o mayor que este valor, se "
+                                   "sugiere A; si no, C.")
             if anio == int(pd.Timestamp(fecha_max).year):
                 st.caption(f"El MB51 llega hasta el **{pd.Timestamp(fecha_max):%d-%m-%Y}**: "
                            f"el año {anio} está incompleto.")
+            st.caption("Sin TAT: ese criterio no se evalúa y su peso se reparte entre "
+                       "los otros tres.")
 
     # ---------------- Cálculo ----------------
     d = tabla.drop_duplicates(subset=["Material"]).copy()
@@ -6365,43 +6381,67 @@ def pagina_revision_criticidad():
     d["Umbral"] = d["Tipo"].map({"Planta y maquinaria": u_planta, "Básicos": u_basico})
     if "Criticidad Prillex" not in d:
         d["Criticidad Prillex"] = "Sin clasificar"
+    d["Criticidad actual"] = d["Criticidad texto"].map(LETRA_CRIT).fillna("Sin criticidad")
+    tat = pd.to_numeric(d["TAT Promedio"], errors="coerce") if "TAT Promedio" in d \
+        else pd.Series(np.nan, index=d.index)
+    d["TAT (días)"] = tat.round(0)
 
-    v_act = d["Criticidad texto"].eq("Alta")
-    v_prx = d["Criticidad Prillex"].isin(PRILLEX_ALTA)
-    v_dem = d["Umbral"].notna() & (d["Usos"] >= d["Umbral"].fillna(np.inf))
-    d["Puntaje %"] = (100 * (p_act * v_act + p_prx * v_prx + p_dem * v_dem) / suma).round(1)
-    d["Criticidad sugerida"] = np.where(d["Puntaje %"] >= corte, "Alta", "Baja")
-    marca = lambda s: s.map({True: "✅ Alta", False: "—"})
-    d["Voto actual"], d["Voto Prillex"], d["Voto demanda"] = marca(v_act), marca(v_prx), marca(v_dem)
+    v_act = d["Criticidad actual"].eq("A").astype(float)
+    v_prx = d["Criticidad Prillex"].isin(PRILLEX_ALTA).astype(float)
+    v_dem = (d["Umbral"].notna() & (d["Usos"] >= d["Umbral"].fillna(np.inf))).astype(float)
+    clase_tat = np.select([tat.isna(), tat > t_alto, tat >= t_bajo],
+                          ["Sin TAT", "A", "B"], default="C")
+    v_tat = pd.Series(np.select([clase_tat == "A", clase_tat == "B"], [1.0, f_b / 100], 0.0),
+                      index=d.index)
+    con_tat = tat.notna()
+    puntos = p_act * v_act + p_prx * v_prx + p_dem * v_dem + p_tat * v_tat.where(con_tat, 0)
+    base = np.where(con_tat, suma, suma - p_tat)  # sin TAT: se reparte su peso
+    d["Puntaje %"] = np.where(base > 0, 100 * puntos / np.where(base > 0, base, 1), 0).round(1)
+    d["Criticidad sugerida"] = np.where(d["Puntaje %"] >= corte, "A", "C")
+    voto = lambda v: np.where(v.astype(bool), "A", "C")
+    d["Voto actual"], d["Voto Prillex"], d["Voto demanda"] = voto(v_act), voto(v_prx), voto(v_dem)
+    d["Clase TAT"] = clase_tat
+
+    hoy, sug = d["Criticidad actual"], d["Criticidad sugerida"]
+    sin_clas = hoy.isin(["B", "Sin criticidad"])
     d["Sugerencia"] = np.select(
-        [~v_act & d["Criticidad sugerida"].eq("Alta"),
-         v_act & d["Criticidad sugerida"].eq("Baja"),
-         d["Criticidad texto"].ne("Baja") & d["Criticidad sugerida"].eq("Baja")],
-        ["⬆️ Subir a Alta", "⬇️ Bajar a Baja", "Asignar Baja"], default="= Mantener")
+        [hoy.eq("C") & sug.eq("A"), sin_clas & sug.eq("A"),
+         hoy.eq("A") & sug.eq("C"), sin_clas & sug.eq("C")],
+        ["⬆️ Subir a A", "Asignar A", "⬇️ Bajar a C", "Asignar C"], default="= Mantener")
 
     # ---------------- Resumen ----------------
-    k = st.columns(4)
+    k = st.columns(5)
     cuenta = d["Sugerencia"].value_counts()
     k[0].metric("Materiales evaluados", f"{len(d):,}".replace(",", "."))
-    k[1].metric("⬆️ Subir a Alta", int(cuenta.get("⬆️ Subir a Alta", 0)))
-    k[2].metric("⬇️ Bajar a Baja", int(cuenta.get("⬇️ Bajar a Baja", 0)))
-    k[3].metric("Asignar Baja", int(cuenta.get("Asignar Baja", 0)),
-                help="Hoy son Media o Sin criticidad y quedarían como Baja.")
+    k[1].metric("⬆️ Subir a A", int(cuenta.get("⬆️ Subir a A", 0)), help="Hoy son C.")
+    k[2].metric("Asignar A", int(cuenta.get("Asignar A", 0)),
+                help="Hoy son B o Sin criticidad y quedarían como A.")
+    k[3].metric("⬇️ Bajar a C", int(cuenta.get("⬇️ Bajar a C", 0)), help="Hoy son A.")
+    k[4].metric("Asignar C", int(cuenta.get("Asignar C", 0)),
+                help="Hoy son B o Sin criticidad y quedarían como C.")
+    avisos = []
     otros = int((d["Tipo"] == "Otro grupo").sum())
     if otros:
-        st.info(f"{otros} materiales tienen un grupo de compra que no es de planta/maquinaria "
-                f"ni básico: su criterio de demanda siempre vota 'No alta'.")
+        avisos.append(f"{otros} materiales tienen un grupo de compra que no es de planta/"
+                      "maquinaria ni básico: su criterio de demanda siempre vota C.")
+    sin_tat = int((~con_tat).sum())
+    if sin_tat:
+        avisos.append(f"{sin_tat} materiales no tienen TAT: se evalúan con los otros 3 criterios.")
+    if avisos:
+        st.info(" ".join(avisos))
 
     st.markdown("**Criticidad actual vs sugerida**")
-    matriz = pd.crosstab(d["Criticidad texto"], d["Criticidad sugerida"])
-    orden = [c for c in ["Alta", "Media", "Baja", "Sin criticidad"] if c in matriz.index]
-    st.dataframe(matriz.reindex(orden), use_container_width=False)
+    orden = [c for c in ["A", "B", "C", "Sin criticidad"] if c in set(hoy)]
+    matriz = pd.crosstab(hoy, sug).reindex(index=orden, columns=["A", "C"], fill_value=0)
+    matriz.index.name, matriz.columns.name = "Criticidad actual", "Criticidad sugerida"
+    st.dataframe(matriz, use_container_width=False)
 
     # ---------------- Tabla ----------------
+    opciones_sug = ["⬆️ Subir a A", "Asignar A", "⬇️ Bajar a C", "Asignar C", "= Mantener"]
     f1, f2, f3 = st.columns(3)
-    f_sug = f1.multiselect("Sugerencia", ["⬆️ Subir a Alta", "⬇️ Bajar a Baja",
-                                          "Asignar Baja", "= Mantener"],
-                           default=["⬆️ Subir a Alta", "⬇️ Bajar a Baja"], key="rev_f_sug")
+    f_sug = f1.multiselect("Sugerencia", opciones_sug,
+                           default=["⬆️ Subir a A", "Asignar A", "⬇️ Bajar a C"],
+                           key="rev_f_sug")
     f_tipo = f2.multiselect("Tipo de grupo", sorted(d["Tipo"].unique()), key="rev_f_tipo")
     f_act = f3.multiselect("Criticidad actual", orden, key="rev_f_act")
     vista = d
@@ -6410,28 +6450,31 @@ def pagina_revision_criticidad():
     if f_tipo:
         vista = vista[vista["Tipo"].isin(f_tipo)]
     if f_act:
-        vista = vista[vista["Criticidad texto"].isin(f_act)]
+        vista = vista[vista["Criticidad actual"].isin(f_act)]
 
     cols = ["Material", "Texto breve de material", "Grupo de compras", "Tipo",
-            "Criticidad texto", "Criticidad Prillex", "Usos", "Umbral",
-            "Voto actual", "Voto Prillex", "Voto demanda", "Puntaje %",
+            "Criticidad actual", "Criticidad Prillex", "Usos", "Umbral", "TAT (días)",
+            "Voto actual", "Voto Prillex", "Voto demanda", "Clase TAT", "Puntaje %",
             "Criticidad sugerida", "Sugerencia", "Condicion Stock"]
-    orden_sug = {"⬆️ Subir a Alta": 0, "⬇️ Bajar a Baja": 1, "Asignar Baja": 2, "= Mantener": 3}
+    orden_sug = {s: i for i, s in enumerate(opciones_sug)}
     vista = vista.assign(_o=vista["Sugerencia"].map(orden_sug)) \
         .sort_values(["_o", "Puntaje %", "Usos"], ascending=[True, False, False])
     vista = vista[[c for c in cols if c in vista.columns]] \
         .rename(columns={"Texto breve de material": "Descripción",
-                         "Criticidad texto": "Criticidad actual",
-                         "Usos": f"Usos {anio}", "Condicion Stock": "Estado del stock"})
+                         "Usos": f"Usos {anio}", "Umbral": "Umbral usos",
+                         "Condicion Stock": "Estado del stock"})
     st.markdown(f"**Materiales** · {len(vista)}")
     vista = buscar_en_tabla(vista, "buscar_rev")
     st.dataframe(vista, use_container_width=True, hide_index=True)
     st.download_button("⬇️  Descargar tabla (CSV)",
                        data=vista.to_csv(index=False).encode("utf-8-sig"),
                        file_name=f"revision_criticidad_{anio}.csv", mime="text/csv")
-    st.caption(f"Parámetros usados: pesos {p_act}/{p_prx}/{p_dem} (actual/Prillex/demanda), "
-               f"umbral planta {u_planta} usos, básicos {u_basico} usos, corte {corte}%. "
-               "Los parámetros vuelven a sus valores por defecto al recargar la página.")
+    st.caption(f"Parámetros usados: pesos {p_act}/{p_prx}/{p_dem}/{p_tat} "
+               f"(actual/Prillex/demanda/TAT), usos mínimos planta {u_planta} y básicos "
+               f"{u_basico}, TAT A > {t_alto} d y C < {t_bajo} d (B aporta {f_b}%), "
+               f"corte {corte}%. Los parámetros vuelven a sus valores por defecto al "
+               "recargar la página.")
+    
 # ==========================================================================
 #  NAVEGACIÓN
 # ==========================================================================
