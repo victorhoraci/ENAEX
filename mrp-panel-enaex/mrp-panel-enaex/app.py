@@ -6411,7 +6411,7 @@ def pagina_revision_criticidad():
     d["Sugerencia"] = np.select(
         [hoy.eq("C") & sug.eq("A"), sin_clas & sug.eq("A"),
          hoy.eq("A") & sug.eq("C"), sin_clas & sug.eq("C")],
-        ["⬆️ Subir a A", "Asignar A", "⬇️ Bajar a C", "Asignar C"], default="= Mantener")
+        ["⬆️ Subir a A", "Asignar A", "⬇️ Bajar a C", "Asignar C"], default="Mantener")
 
     # ---------------- Resumen ----------------
     k = st.columns(5)
@@ -6441,7 +6441,7 @@ def pagina_revision_criticidad():
     st.dataframe(matriz, use_container_width=False)
 
     # ---------------- Tabla ----------------
-    opciones_sug = ["⬆️ Subir a A", "Asignar A", "⬇️ Bajar a C", "Asignar C", "= Mantener"]
+    opciones_sug = ["⬆️ Subir a A", "Asignar A", "⬇️ Bajar a C", "Asignar C", "Mantener"]
     f1, f2, f3 = st.columns(3)
     f_sug = f1.multiselect("Sugerencia", opciones_sug,
                            default=["⬆️ Subir a A", "Asignar A", "⬇️ Bajar a C"],
@@ -6470,9 +6470,27 @@ def pagina_revision_criticidad():
     st.markdown(f"**Materiales** · {len(vista)}")
     vista = buscar_en_tabla(vista, "buscar_rev")
     st.dataframe(vista, use_container_width=True, hide_index=True)
-    st.download_button("⬇️  Descargar tabla (CSV)",
-                       data=vista.to_csv(index=False).encode("utf-8-sig"),
-                       file_name=f"revision_criticidad_{anio}.csv", mime="text/csv")
+    # Descarga en Excel, con los datos formateados como tabla (filtros incluidos)
+    import io
+    from openpyxl.worksheet.table import Table, TableStyleInfo
+    from openpyxl.utils import get_column_letter
+    buffer = io.BytesIO()
+    with pd.ExcelWriter(buffer, engine="openpyxl") as xw:
+        vista.to_excel(xw, index=False, sheet_name="Revision criticidad")
+        hoja = xw.sheets["Revision criticidad"]
+        if len(vista):
+            rango = f"A1:{get_column_letter(vista.shape[1])}{len(vista) + 1}"
+            tabla_xl = Table(displayName="RevisionCriticidad", ref=rango)
+            tabla_xl.tableStyleInfo = TableStyleInfo(name="TableStyleMedium2",
+                                                     showRowStripes=True)
+            hoja.add_table(tabla_xl)
+        for i, col in enumerate(vista.columns, start=1):
+            largo = max([len(str(col))] + [len(str(v)) for v in vista[col].head(500)])
+            hoja.column_dimensions[get_column_letter(i)].width = min(largo + 2, 60)
+        hoja.freeze_panes = "A2"
+    st.download_button("⬇️  Descargar tabla (Excel)", data=buffer.getvalue(),
+                       file_name=f"revision_criticidad_{anio}.xlsx",
+                       mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
     st.caption(f"Parámetros usados: pesos {p_act}/{p_prx}/{p_dem}/{p_tat} "
                f"(actual/Prillex/demanda/TAT), usos mínimos planta {u_planta} y básicos "
                f"{u_basico}, TAT A > {t_alto} d y C < {t_bajo} d (B aporta {f_b}%), "
