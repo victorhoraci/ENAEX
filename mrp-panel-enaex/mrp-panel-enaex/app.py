@@ -3977,7 +3977,7 @@ def pagina_demanda():
                      "MesPronosticado": st.column_config.DateColumn("Mes pronosticado",
                                                                     format="MMM YYYY"),
                  })
-        import io
+    import io
     buffer = io.BytesIO()
     with pd.ExcelWriter(buffer, engine="openpyxl") as xw:
         vista.to_excel(xw, index=False, sheet_name="Revisión criticidad")
