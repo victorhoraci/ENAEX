@@ -6266,7 +6266,172 @@ tokens → Fine-grained tokens, con permiso **Contents: Read and write** sobre e
 repositorio.
     """)
 
+# ==========================================================================
+#  PÁGINA · REVISIÓN DE CRITICIDAD (sugerencia Alta / Baja)
+# ==========================================================================
+# Sugiere una criticidad nueva (solo Alta o Baja, sin término medio) a partir
+# de 3 criterios ponderados. Pesos, umbrales de usos y corte se ajustan en la
+# misma página:
+#   1) Criticidad actual (MRP): vota Alta solo si hoy es "Alta".
+#   2) Criticidad Prillex: vota Alta si es "Diamante" o "A".
+#   3) Demanda del año: vota Alta si los usos (N° de consumos 201 + 261 del
+#      MB51) llegan al umbral de su tipo de grupo de compra.
+GRUPOS_PLANTA = ("EAO", "EAA", "EAK", "EAQ")     # plantas y maquinaria
+GRUPOS_BASICOS = ("EAX", "EAD", "EAT", "EAL")    # cosas más básicas
+PRILLEX_ALTA = ("Diamante", "A")
+CLASES_USO = ("201", "261")
 
+
+@st.cache_data(show_spinner="Contando los consumos del MB51…")
+def _usos_por_anio(_firma):
+    """N° de consumos (movimientos 201 y 261) por Material y año."""
+    mb = cargar_mb51()
+    mb = mb[mb["Clase de movimiento"].astype(str).isin(CLASES_USO)].copy()
+    mb["Año"] = mb["Fecha contabiliz."].dt.year
+    usos = mb.groupby(["Material", "Año"]).size().rename("Usos").reset_index()
+    return usos, mb["Fecha contabiliz."].max()
+
+
+def _tipo_grupo(grupo) -> str:
+    g = str(grupo or "").strip().upper()
+    if g in GRUPOS_PLANTA:
+        return "Planta y maquinaria"
+    if g in GRUPOS_BASICOS:
+        return "Básicos"
+    return "Otro grupo"
+
+
+def pagina_revision_criticidad():
+    st.title("⚖️ Revisión de criticidad")
+    st.caption("Sugiere la nueva criticidad de cada material (**Alta** o **Baja**) "
+               "ponderando la criticidad actual, la Criticidad Prillex y la demanda "
+               "del año. Ajusta los parámetros y la tabla se recalcula al instante.")
+
+    semana, _ = selector_semana("sem_rev")
+    try:
+        tabla, _k = cargar_abastecimiento(semana)
+    except FileNotFoundError:
+        st.error("Falta el **MRP semanal**, que es la base de esta vista.")
+        return
+    try:
+        usos, fecha_max = _usos_por_anio(_firma_datos())
+    except FileNotFoundError:
+        st.error("Falta el **MB51**: se necesita para contar la demanda.")
+        return
+
+    # ---------------- Parámetros ----------------
+    with st.expander("⚙️ Parámetros (pesos, umbrales y corte)", expanded=True):
+        c1, c2, c3 = st.columns(3)
+        with c1:
+            st.markdown("**Pesos de cada criterio (%)**")
+            p_act = st.number_input("Criticidad actual", 0, 100, 50, 5, key="rev_p_act")
+            p_prx = st.number_input("Criticidad Prillex", 0, 100, 25, 5, key="rev_p_prx")
+            p_dem = st.number_input("Demanda del año", 0, 100, 25, 5, key="rev_p_dem")
+            suma = p_act + p_prx + p_dem
+            if suma == 0:
+                st.error("Al menos un peso tiene que ser mayor que 0.")
+                return
+            if suma != 100:
+                st.warning(f"Los pesos suman {suma}%. Se reescalan para que sumen 100%.")
+        anios = sorted(usos["Año"].dropna().astype(int).unique())
+        with c2:
+            st.markdown("**Demanda: usos mínimos para 'Alta'**")
+            anio = st.selectbox("Año de demanda", anios[::-1], index=0, key="rev_anio",
+                                help="Cuenta los consumos (201 y 261 del MB51) de ese año.")
+            u_planta = st.number_input(
+                f"Planta y maquinaria ({', '.join(GRUPOS_PLANTA)})", 0, 10000, 3, 1,
+                key="rev_u_planta")
+            u_basico = st.number_input(
+                f"Básicos ({', '.join(GRUPOS_BASICOS)})", 0, 10000, 7, 1,
+                key="rev_u_basico")
+        with c3:
+            st.markdown("**Corte**")
+            corte = st.slider("Puntaje mínimo para sugerir Alta (%)", 0, 100, 50, 5,
+                              key="rev_corte",
+                              help="Si el puntaje del material es igual o mayor que "
+                                   "este valor, se sugiere Alta; si no, Baja.")
+            st.caption(f"Criticidad actual = Alta · Prillex = {' o '.join(PRILLEX_ALTA)} · "
+                       f"Demanda = usos {anio} ≥ umbral de su tipo.")
+            if anio == int(pd.Timestamp(fecha_max).year):
+                st.caption(f"El MB51 llega hasta el **{pd.Timestamp(fecha_max):%d-%m-%Y}**: "
+                           f"el año {anio} está incompleto.")
+
+    # ---------------- Cálculo ----------------
+    d = tabla.drop_duplicates(subset=["Material"]).copy()
+    u = usos[usos["Año"] == anio].set_index("Material")["Usos"]
+    d["Usos"] = d["Material"].map(u).fillna(0).astype(int)
+    d["Tipo"] = d["Grupo de compras"].map(_tipo_grupo) if "Grupo de compras" in d \
+        else "Otro grupo"
+    d["Umbral"] = d["Tipo"].map({"Planta y maquinaria": u_planta, "Básicos": u_basico})
+    if "Criticidad Prillex" not in d:
+        d["Criticidad Prillex"] = "Sin clasificar"
+
+    v_act = d["Criticidad texto"].eq("Alta")
+    v_prx = d["Criticidad Prillex"].isin(PRILLEX_ALTA)
+    v_dem = d["Umbral"].notna() & (d["Usos"] >= d["Umbral"].fillna(np.inf))
+    d["Puntaje %"] = (100 * (p_act * v_act + p_prx * v_prx + p_dem * v_dem) / suma).round(1)
+    d["Criticidad sugerida"] = np.where(d["Puntaje %"] >= corte, "Alta", "Baja")
+    marca = lambda s: s.map({True: "✅ Alta", False: "—"})
+    d["Voto actual"], d["Voto Prillex"], d["Voto demanda"] = marca(v_act), marca(v_prx), marca(v_dem)
+    d["Sugerencia"] = np.select(
+        [~v_act & d["Criticidad sugerida"].eq("Alta"),
+         v_act & d["Criticidad sugerida"].eq("Baja"),
+         d["Criticidad texto"].ne("Baja") & d["Criticidad sugerida"].eq("Baja")],
+        ["⬆️ Subir a Alta", "⬇️ Bajar a Baja", "Asignar Baja"], default="= Mantener")
+
+    # ---------------- Resumen ----------------
+    k = st.columns(4)
+    cuenta = d["Sugerencia"].value_counts()
+    k[0].metric("Materiales evaluados", f"{len(d):,}".replace(",", "."))
+    k[1].metric("⬆️ Subir a Alta", int(cuenta.get("⬆️ Subir a Alta", 0)))
+    k[2].metric("⬇️ Bajar a Baja", int(cuenta.get("⬇️ Bajar a Baja", 0)))
+    k[3].metric("Asignar Baja", int(cuenta.get("Asignar Baja", 0)),
+                help="Hoy son Media o Sin criticidad y quedarían como Baja.")
+    otros = int((d["Tipo"] == "Otro grupo").sum())
+    if otros:
+        st.info(f"{otros} materiales tienen un grupo de compra que no es de planta/maquinaria "
+                f"ni básico: su criterio de demanda siempre vota 'No alta'.")
+
+    st.markdown("**Criticidad actual vs sugerida**")
+    matriz = pd.crosstab(d["Criticidad texto"], d["Criticidad sugerida"])
+    orden = [c for c in ["Alta", "Media", "Baja", "Sin criticidad"] if c in matriz.index]
+    st.dataframe(matriz.reindex(orden), use_container_width=False)
+
+    # ---------------- Tabla ----------------
+    f1, f2, f3 = st.columns(3)
+    f_sug = f1.multiselect("Sugerencia", ["⬆️ Subir a Alta", "⬇️ Bajar a Baja",
+                                          "Asignar Baja", "= Mantener"],
+                           default=["⬆️ Subir a Alta", "⬇️ Bajar a Baja"], key="rev_f_sug")
+    f_tipo = f2.multiselect("Tipo de grupo", sorted(d["Tipo"].unique()), key="rev_f_tipo")
+    f_act = f3.multiselect("Criticidad actual", orden, key="rev_f_act")
+    vista = d
+    if f_sug:
+        vista = vista[vista["Sugerencia"].isin(f_sug)]
+    if f_tipo:
+        vista = vista[vista["Tipo"].isin(f_tipo)]
+    if f_act:
+        vista = vista[vista["Criticidad texto"].isin(f_act)]
+
+    cols = ["Material", "Texto breve de material", "Grupo de compras", "Tipo",
+            "Criticidad texto", "Criticidad Prillex", "Usos", "Umbral",
+            "Voto actual", "Voto Prillex", "Voto demanda", "Puntaje %",
+            "Criticidad sugerida", "Sugerencia", "Condicion Stock"]
+    orden_sug = {"⬆️ Subir a Alta": 0, "⬇️ Bajar a Baja": 1, "Asignar Baja": 2, "= Mantener": 3}
+    vista = vista.assign(_o=vista["Sugerencia"].map(orden_sug)) \
+        .sort_values(["_o", "Puntaje %", "Usos"], ascending=[True, False, False])
+    vista = vista[[c for c in cols if c in vista.columns]] \
+        .rename(columns={"Texto breve de material": "Descripción",
+                         "Criticidad texto": "Criticidad actual",
+                         "Usos": f"Usos {anio}", "Condicion Stock": "Estado del stock"})
+    st.markdown(f"**Materiales** · {len(vista)}")
+    vista = buscar_en_tabla(vista, "buscar_rev")
+    st.dataframe(vista, use_container_width=True, hide_index=True)
+    st.download_button("⬇️  Descargar tabla (CSV)",
+                       data=vista.to_csv(index=False).encode("utf-8-sig"),
+                       file_name=f"revision_criticidad_{anio}.csv", mime="text/csv")
+    st.caption(f"Parámetros usados: pesos {p_act}/{p_prx}/{p_dem} (actual/Prillex/demanda), "
+               f"umbral planta {u_planta} usos, básicos {u_basico} usos, corte {corte}%. "
+               "Los parámetros vuelven a sus valores por defecto al recargar la página.")
 # ==========================================================================
 #  NAVEGACIÓN
 # ==========================================================================
@@ -6282,6 +6447,7 @@ PAGINAS = {
     "🎛️  Parámetros de inventario": pagina_parametros,
     "🏭  Proveedores y compras": pagina_proveedores,
     "📈  Demanda y Pronóstico": pagina_demanda,
+    "⚖️  Revisión de criticidad": pagina_revision_criticidad,
     "📥  Cargar archivos": pagina_cargar,
     "📖  Cómo usar": pagina_ayuda,
 }
